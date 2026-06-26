@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { addMonths, format, isAfter, isBefore, isSameMonth, parseISO, startOfDay } from "date-fns";
 import { motion } from "framer-motion";
 import {
+  Calendar,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
@@ -67,6 +68,18 @@ function defaultFormForDate(date: Date): SessionFormState {
   };
 }
 
+function timeToMinutes(time: string) {
+  const [hours, minutes] = time.split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
+function minutesToTime(totalMinutes: number) {
+  const safeMinutes = Math.max(0, Math.min(23 * 60 + 45, totalMinutes));
+  const hours = String(Math.floor(safeMinutes / 60)).padStart(2, "0");
+  const minutes = String(safeMinutes % 60).padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
+
 function statusVariant(status: AttendanceStatus): "green" | "yellow" | "red" | "blue" {
   if (status === "going") return "green";
   if (status === "maybe") return "yellow";
@@ -86,6 +99,8 @@ export function PlannerClient({ view, currentUserId }: PlannerClientProps) {
   const [notesDraft, setNotesDraft] = useState("");
   const [isPending, startTransition] = useTransition();
   const [isAutosaving, setIsAutosaving] = useState(false);
+  const [createCalendarOpen, setCreateCalendarOpen] = useState(false);
+  const [createCalendarMonth, setCreateCalendarMonth] = useState(parseISO(format(new Date(), "yyyy-MM-dd")));
 
   const monthDays = useMemo(() => buildMonthMatrix(currentMonth), [currentMonth]);
   const selectedSession = useMemo(
@@ -276,29 +291,60 @@ export function PlannerClient({ view, currentUserId }: PlannerClientProps) {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="space-y-2">
                   <Label>Date</Label>
-                  <Input
-                    type="date"
-                    value={formState.sessionDate}
-                    onChange={(e) => setFormState((f) => ({ ...f, sessionDate: e.target.value }))}
-                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full justify-start font-normal"
+                    onClick={() => {
+                      setCreateCalendarMonth(parseISO(formState.sessionDate));
+                      setCreateCalendarOpen((prev) => !prev);
+                    }}
+                  >
+                    <Calendar className="size-4" />
+                    {formatSessionDate(formState.sessionDate)}
+                  </Button>
                 </div>
                 <div className="space-y-2">
-                  <Label>Start</Label>
-                  <Input
-                    type="time"
+                  <Label>Start Time</Label>
+                  <TimeSlider
                     value={formState.startTime}
-                    onChange={(e) => setFormState((f) => ({ ...f, startTime: e.target.value }))}
+                    minMinutes={0}
+                    maxMinutes={timeToMinutes(formState.endTime) - 15}
+                    onChange={(newTime) => {
+                      setFormState((prev) => ({
+                        ...prev,
+                        startTime: newTime,
+                        endTime:
+                          timeToMinutes(prev.endTime) <= timeToMinutes(newTime)
+                            ? minutesToTime(Math.min(timeToMinutes(newTime) + 60, 23 * 60 + 45))
+                            : prev.endTime,
+                      }));
+                    }}
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label>End</Label>
-                  <Input
-                    type="time"
+                  <Label>End Time</Label>
+                  <TimeSlider
                     value={formState.endTime}
-                    onChange={(e) => setFormState((f) => ({ ...f, endTime: e.target.value }))}
+                    minMinutes={timeToMinutes(formState.startTime) + 15}
+                    maxMinutes={23 * 60 + 45}
+                    onChange={(newTime) => setFormState((prev) => ({ ...prev, endTime: newTime }))}
                   />
                 </div>
               </div>
+              {createCalendarOpen ? (
+                <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3">
+                  <DatePickerPanel
+                    month={createCalendarMonth}
+                    selectedDate={formState.sessionDate}
+                    onMonthChange={setCreateCalendarMonth}
+                    onSelectDate={(value) => {
+                      setFormState((prev) => ({ ...prev, sessionDate: value }));
+                      setCreateCalendarOpen(false);
+                    }}
+                  />
+                </div>
+              ) : null}
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setCreateOpen(false)}>
@@ -766,6 +812,96 @@ function EmptyState({
       <StickyNote className="size-7 text-zinc-500" />
       <p className="mt-3 text-sm text-zinc-300">{message}</p>
       <p className="mt-1 text-xs text-zinc-500">{subMessage}</p>
+    </div>
+  );
+}
+
+function TimeSlider({
+  value,
+  minMinutes,
+  maxMinutes,
+  onChange,
+}: {
+  value: string;
+  minMinutes: number;
+  maxMinutes: number;
+  onChange: (value: string) => void;
+}) {
+  const parsed = timeToMinutes(value);
+  const boundedMax = Math.max(minMinutes, maxMinutes);
+  const boundedValue = Math.min(Math.max(parsed, minMinutes), boundedMax);
+
+  return (
+    <div className="space-y-2 rounded-xl border border-white/10 bg-zinc-900/70 p-2.5">
+      <div className="flex items-center justify-between">
+        <p className="text-sm font-medium text-zinc-200">{minutesToTime(boundedValue)}</p>
+        <p className="text-[11px] text-zinc-500">15m steps</p>
+      </div>
+      <input
+        type="range"
+        min={minMinutes}
+        max={boundedMax}
+        step={15}
+        value={boundedValue}
+        onChange={(event) => onChange(minutesToTime(Number(event.target.value)))}
+        className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-zinc-700 accent-blue-500"
+      />
+    </div>
+  );
+}
+
+function DatePickerPanel({
+  month,
+  selectedDate,
+  onMonthChange,
+  onSelectDate,
+}: {
+  month: Date;
+  selectedDate: string;
+  onMonthChange: (value: Date) => void;
+  onSelectDate: (value: string) => void;
+}) {
+  const monthDays = buildMonthMatrix(month);
+
+  return (
+    <div className="mx-auto w-full max-w-[22rem] sm:max-w-[26rem]">
+      <div className="mb-3 flex items-center justify-between">
+        <p className="text-sm font-semibold text-zinc-200">{format(month, "MMMM yyyy")}</p>
+        <div className="flex items-center gap-1">
+          <Button variant="ghost" size="icon" type="button" onClick={() => onMonthChange(addMonths(month, -1))}>
+            <ChevronLeft className="size-4" />
+          </Button>
+          <Button variant="ghost" size="icon" type="button" onClick={() => onMonthChange(addMonths(month, 1))}>
+            <ChevronRight className="size-4" />
+          </Button>
+        </div>
+      </div>
+      <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-zinc-500 sm:text-xs">
+        {["M", "T", "W", "T", "F", "S", "S"].map((day) => (
+          <span key={day} className="py-1">
+            {day}
+          </span>
+        ))}
+      </div>
+      <div className="grid grid-cols-7 gap-1">
+        {monthDays.map((day) => {
+          const active = isSameCalendarDay(selectedDate, day);
+          return (
+            <button
+              key={day.toISOString()}
+              type="button"
+              onClick={() => onSelectDate(format(day, "yyyy-MM-dd"))}
+              className={cn(
+                "h-8 rounded-md text-xs transition sm:h-10 sm:text-sm",
+                isSameMonth(day, month) ? "text-zinc-200" : "text-zinc-600",
+                active && "bg-blue-500 text-white",
+              )}
+            >
+              {format(day, "d")}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
